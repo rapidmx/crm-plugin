@@ -106,6 +106,16 @@ export interface Note extends Stored {
     body: string;
     authorUserUid: string;
     pinned: boolean;
+    /** The one document attached to the note, when there is one. */
+    attachment?: NoteAttachment;
+}
+
+/** A file attached to a note (the blob lives in the server's blob store). */
+export interface NoteAttachment {
+    blobKey: string;
+    fileName: string;
+    contentType: string;
+    byteSize: number;
 }
 
 export type TaskStatus = "open" | "done";

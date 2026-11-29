@@ -2,14 +2,17 @@
 // Copyright (C) 2026 Jean-Philippe Steinmetz. All rights reserved.
 // SPDX-License-Identifier: MPL-2.0
 ///////////////////////////////////////////////////////////////////////////////
+import * as crypto from "crypto";
 import { ApiErrors, HttpRequest, ModelUtils, RateLimiter, RouteDecorators } from "@rapidrest/service-core";
-import { ApiError, ObjectDecorators } from "@rapidrest/core";
+import type { BlobStore } from "@rapidmx/restapi";
+import { ApiError, ObjectDecorators, type JWTUser } from "@rapidrest/core";
 import { CrmEventType, recordCrmEvent } from "../automation/Events.js";
-import { ApiKey, ApiKeyScope, CrmContact, EmailStatus, MailingList, Subscription, SubscriptionStatus } from "../models/types.js";
+import { ApiKey, ApiKeyScope, CrmContact, CrmNote, CrmObjectType, EmailStatus, MailingList, NoteAttachment, Subscription, SubscriptionStatus } from "../models/types.js";
 import type { BaseContactRoute } from "./BaseContactRoute.js";
+import { NOTE_BLOB_PREFIX, type BaseNoteRoute } from "./BaseNoteRoute.js";
 import { hashApiKey } from "./BaseApiKeyRoute.js";
 import { CrmRouteBase } from "./CrmRouteBase.js";
-import { badRequest, isObject, readEmail, readText, requireObject } from "../util/Validation.js";
+import { badRequest, isObject, readEmail, readText, requireObject, MAX_LONG_TEXT } from "../util/Validation.js";
 const { Init, Inject } = ObjectDecorators;
 const { Get, Param, Post, Request } = RouteDecorators;
 
@@ -17,6 +20,8 @@ const { Get, Param, Post, Request } = RouteDecorators;
 export const API_KEY_RATE = 600;
 /** The largest `data` a custom event may carry, as JSON. */
 const MAX_EVENT_DATA = 16 * 1024;
+/** The largest one note attachment's decoded bytes. */
+export const MAX_NOTE_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 
 /**
  * The API a workspace's own systems call (`/api/mail/crm/integrations/:workspaceUid/...`), with a workspace API key as
@@ -27,15 +32,21 @@ const MAX_EVENT_DATA = 16 * 1024;
  * vouched for by the caller.
  * - `POST /unsubscribe` (`subscriptions`) - `{ email, listUid? }`: from one list, or from every list and all email.
  * - `POST /events` (`events`) - `{ email, name, data? }`: records a `custom` event automations can start from (creating the contact).
+ * - `POST /notes` (`notes`) - `{ email, body, attachment? }`: adds a system-authored note on the contact's timeline
+ * (creating the contact), optionally with one attached file. Notes are append-only here; members can edit theirs.
  * - `GET /lists` (any scope) - the workspace's lists.
  *
  * A missing, unknown or revoked key is a 401; one without the scope a 403. Each key may make `API_KEY_RATE` calls a minute.
  */
 export abstract class BaseIntegrationRoute extends CrmRouteBase {
     protected abstract contactRouteClass: any;
+    protected abstract noteRouteClass: any;
 
     @Inject(RateLimiter)
     protected rateLimiter?: RateLimiter;
+
+    @Inject("BlobStore")
+    protected blobStore?: BlobStore;
 
     protected contactRoute?: BaseContactRoute;
 
@@ -48,7 +59,12 @@ export abstract class BaseIntegrationRoute extends CrmRouteBase {
         if (!this.contactRoute && this.contactRouteClass) {
             this.contactRoute = await this._objectFactory.newInstance(this.contactRouteClass, { name: "crm-integrations" });
         }
+        if (!this.noteRoute && this.noteRouteClass) {
+            this.noteRoute = await this._objectFactory.newInstance(this.noteRouteClass, { name: "crm-integrations" });
+        }
     }
+
+    protected noteRoute?: BaseNoteRoute;
 
     /** The key of the request, if it is one of the workspace's, unrevoked and holding `scope` - else a 401 or 403. */
     private async requireKey(req: HttpRequest, workspaceUid: string, scope?: ApiKeyScope): Promise<ApiKey> {
@@ -80,7 +96,6 @@ export abstract class BaseIntegrationRoute extends CrmRouteBase {
         const { listUid: _list, name: _name, data: _data, ...fields } = request;
         return await this.contactRoute!.importRow(workspaceUid, "", fields, true);
     }
-
     @Post("/:workspaceUid/contacts")
     public async upsert(@Param("workspaceUid") workspaceUid: string, body: unknown, @Request req: HttpRequest): Promise<{ outcome: string; uid: string }> {
         await this.requireKey(req, workspaceUid, ApiKeyScope.CONTACTS);
@@ -145,6 +160,62 @@ export abstract class BaseIntegrationRoute extends CrmRouteBase {
         const { uid } = await this.upsertContact(workspaceUid, { email: request.email });
         await recordCrmEvent(this.repos(), this.classes, { workspaceUid, type: CrmEventType.CUSTOM, contactUid: uid, data: { ...data, name } }, this.logger);
         return { contactUid: uid };
+    }
+
+    /**
+     * Adds a note on the contact of `email` (`notes` scope): `{ email, body, attachment? }` - `attachment` is
+     * `{ fileName, contentType, base64 }` of one file up to `MAX_NOTE_ATTACHMENT_BYTES` decoded. The note is
+     * system-authored, lands on the contact's timeline, and the contact is created when the address is new. A
+     * business document in the CRM's books is append-only, so integration keys cannot update or delete notes; the
+     * workspace's own members still can, exactly like their hand-written notes. The file downloads at
+     * `GET /notes/:noteUid/file`.
+     */
+    @Post("/:workspaceUid/notes")
+    public async addNote(@Param("workspaceUid") workspaceUid: string, body: unknown, @Request req: HttpRequest): Promise<{ noteUid: string; contactUid: string }> {
+        const key: ApiKey = await this.requireKey(req, workspaceUid, ApiKeyScope.NOTES);
+        const request: Record<string, unknown> = requireObject(body);
+        const email: string = readEmail(request, "email", { required: true })!;
+        const text: string = readText(request, "body", { required: true, max: MAX_LONG_TEXT })!;
+        const { uid: contactUid } = await this.upsertContact(workspaceUid, { email });
+
+        let attachment: NoteAttachment | undefined;
+        const rawAttachment: unknown = request.attachment;
+        if (rawAttachment !== undefined && rawAttachment !== null && !isObject(rawAttachment)) {
+            throw badRequest("'attachment' must be an object.");
+        }
+        if (isObject(rawAttachment)) {
+            const fileName: string = readText(rawAttachment, "fileName", { required: true, max: 255 })!;
+            const contentType: string = readText(rawAttachment, "contentType", { required: true, max: 128 })!;
+            if (!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(contentType)) {
+                throw badRequest("'attachment.contentType' must be a MIME type.");
+            }
+            const encoded: string = readText(rawAttachment, "base64", { required: true, max: Math.ceil((MAX_NOTE_ATTACHMENT_BYTES * 4) / 3) + 128 })!;
+            const file: Buffer = Buffer.from(encoded, "base64");
+            if (file.length === 0) {
+                throw badRequest("'attachment.base64' must not be empty.");
+            }
+            if (file.length > MAX_NOTE_ATTACHMENT_BYTES) {
+                throw new ApiError(ApiErrors.INVALID_REQUEST, 413, `The attached file must be at most ${Math.floor(MAX_NOTE_ATTACHMENT_BYTES / (1024 * 1024))} MB.`);
+            }
+            if (!this.blobStore) {
+                throw new ApiError(ApiErrors.INTERNAL_ERROR, 503, "The server has no blob store to keep the attachment in.");
+            }
+            const safeName: string = fileName.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) || "file";
+            const dot: number = safeName.lastIndexOf(".");
+            const ext: string = dot > -1 ? safeName.slice(dot) : "";
+            const blobKey: string = `${NOTE_BLOB_PREFIX}/${crypto.randomUUID()}${ext}`;
+            await this.blobStore.put(blobKey, file, { contentType });
+            attachment = { blobKey, fileName, contentType, byteSize: file.length };
+        }
+
+        const note: CrmNote = await this.noteRoute!.addNoteRow(workspaceUid, "", {
+            subjectType: CrmObjectType.CONTACT,
+            subjectUid: contactUid,
+            body: text,
+            authorUserUid: key.uid,
+            attachment,
+        });
+        return { noteUid: note.uid, contactUid };
     }
 
     @Get("/:workspaceUid/lists")

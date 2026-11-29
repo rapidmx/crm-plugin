@@ -34,6 +34,7 @@ import {
     updateTask,
     SubjectType,
 } from "../crmApi.js";
+import { apiUrl } from "@rapidmx/web-client/lib/util/api.js";
 import { FieldInfo, fieldValue, recordFields } from "../fields.js";
 import { INPUT_CLASS, useCrm } from "./CrmShell.js";
 import { recordName } from "./RecordList.js";
@@ -367,6 +368,15 @@ export function Notes({ objectType, uid, notes, onChange }: { objectType: Subjec
                 {notes.map((note) => (
                     <li key={note.uid} className="text-sm border border-border rounded-sm p-2 whitespace-pre-wrap">
                         {note.body}
+                        {note.attachment && (
+                            <a
+                                href={apiUrl(`/mail/crm/notes/${encodeURIComponent(workspace.uid)}/${encodeURIComponent(note.uid)}/file`)}
+                                download={note.attachment.fileName}
+                                className="block text-xs text-accent hover:underline mt-1"
+                            >
+                                {note.attachment.fileName} ({Math.ceil(note.attachment.byteSize / 1024)} kB)
+                            </a>
+                        )}
                         {canWrite && (
                             <button
                                 type="button"

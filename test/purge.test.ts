@@ -2,12 +2,14 @@
 // Copyright (C) 2026 Jean-Philippe Steinmetz. All rights reserved.
 // SPDX-License-Identifier: MPL-2.0
 ///////////////////////////////////////////////////////////////////////////////
-// The `./purge` hook a server runs when the plugin is uninstalled with its data: it deletes the uploaded import files kept in the
-// BlobStore by their recorded keys, and refuses to let the purge go on when it can't.
+// The `./purge` hook a server runs when the plugin is uninstalled with its data: it deletes the uploaded import files and the
+// notes' attached documents kept in the BlobStore by their recorded keys, and refuses to let the purge go on when it can't.
 import { onPurge, type PurgeContext } from "../src/purge.js";
 
 const mongoModel = { className: "CrmImportMongo", datastore: "mongo", kind: "mongo" as const, name: "crm_import_mongo" };
-const sqlModel = { className: "CrmImportSQL", datastore: "sql", kind: "sql" as const, name: "public.crm_import_sql" };
+const sqlModel = { className: "CrmImportSQL", datastore: "sql" as const, kind: "sql" as const, name: "public.crm_import_sql" };
+const noteMongoModel = { className: "CrmNoteMongo", datastore: "mongo", kind: "mongo" as const, name: "crm_note_mongo" };
+const noteSqlModel = { className: "CrmNoteSQL", datastore: "sql", kind: "sql" as const, name: "public.crm_note_sql" };
 const otherModel = { className: "CrmContactMongo", datastore: "mongo", kind: "mongo" as const, name: "crm_contact_mongo" };
 
 function mongoConnection(rows: Record<string, unknown>[]) {
@@ -45,7 +47,22 @@ describe("onPurge", () => {
         expect(sql.query).toHaveBeenCalledWith('SELECT "blobKey" FROM "public"."crm_import_sql"');
         expect(sql.release).toHaveBeenCalled();
         expect(blobStore.delete.mock.calls.map(([key]) => key)).toEqual(["crm-imports/1", "crm-imports/2"]);
-        expect(ctx.logger!.info).toHaveBeenCalledWith("Deleted 2 CRM import files.");
+        expect(ctx.logger!.info).toHaveBeenCalledWith("Deleted 2 CRM files (imports and note attachments).");
+    });
+
+    it("deletes every note attachment of the MongoDB and SQL note collections, by its recorded key", async () => {
+        const mongo = mongoConnection([{ attachment: { blobKey: "crm-notes/3" } }, { attachment: null }, {}]);
+        const sql = sqlConnection([{ attachment: JSON.stringify({ blobKey: "crm-notes/4" }) }]);
+        const blobStore = { delete: vi.fn(async () => undefined) };
+        const ctx = context({ mongo: mongo.connection, sql: sql.connection }, [noteMongoModel, noteSqlModel], blobStore);
+
+        await onPurge(ctx);
+
+        expect(mongo.collection).toHaveBeenCalledWith("crm_note_mongo");
+        expect(mongo.find).toHaveBeenCalledWith({ "attachment.blobKey": { $exists: true, $ne: null } }, { projection: { "attachment.blobKey": 1 } });
+        expect(sql.query).toHaveBeenCalledWith('SELECT "attachment" FROM "public"."crm_note_sql"');
+        expect(blobStore.delete.mock.calls.map(([key]) => key)).toEqual(["crm-notes/3", "crm-notes/4"]);
+        expect(ctx.logger!.info).toHaveBeenCalledWith("Deleted 2 CRM files (imports and note attachments).");
     });
 
     it("skips a SQL table that was never created", async () => {
@@ -63,6 +80,6 @@ describe("onPurge", () => {
         await expect(onPurge(context({ mongo: mongo.connection }, [mongoModel]))).rejects.toMatchObject({ name: "AbortPurgeError" });
 
         const failing = { delete: vi.fn(async (key: string) => (key.endsWith("2") ? Promise.reject(new Error("denied")) : undefined)) };
-        await expect(onPurge(context({ mongo: mongo.connection }, [mongoModel], failing))).rejects.toThrow("Could not delete 1 of 2 CRM import files (crm-imports/2: denied)");
+        await expect(onPurge(context({ mongo: mongo.connection }, [mongoModel], failing))).rejects.toThrow("Could not delete 1 of 2 CRM files (crm-imports/2: denied)");
     });
 });

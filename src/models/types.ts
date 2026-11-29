@@ -212,6 +212,20 @@ export interface CrmNote extends CrmEntity {
     body: string;
     authorUserUid: string;
     pinned: boolean;
+    /** The one document attached to the note, when there is one (the blob lives in the `BlobStore`). */
+    attachment?: NoteAttachment;
+}
+
+/** A file attached to a `CrmNote`. */
+export interface NoteAttachment {
+    /** The file in the server's `BlobStore`, under the `crm-notes/` prefix. */
+    blobKey: string;
+    /** The file's name, as the note presents it for download. */
+    fileName: string;
+    /** The file's MIME type. */
+    contentType: string;
+    /** The decoded size in bytes, at write time. */
+    byteSize: number;
 }
 
 export enum TaskStatus {
@@ -962,6 +976,8 @@ export enum ApiKeyScope {
     SUBSCRIPTIONS = "subscriptions",
     /** Record custom events for automations. */
     EVENTS = "events",
+    /** Write (never update or delete) a note on a contact, optionally with one attached file. */
+    NOTES = "notes",
 }
 
 /** A key a workspace's own systems call the integration API with. Only its hash is kept. */

@@ -144,7 +144,7 @@ A deployment administrator has no access to a workspace they aren't a member of.
 | --- | --- |
 | `workspaces` | `GET /`, `POST /`, `GET/PUT/DELETE /:workspaceUid`, `GET/POST /:workspaceUid/members`, `PUT/DELETE /:workspaceUid/members/:userUid`, `GET/POST /:workspaceUid/senders`, `PUT/DELETE /:workspaceUid/senders/:senderUid`, `POST /:workspaceUid/sendable-mailboxes` (`{ mailboxUids }`: which of them the caller can send from) |
 | `contacts`, `companies` | `GET /:workspaceUid`, `POST /:workspaceUid/search`, `POST /:workspaceUid/bulk`, `POST /:workspaceUid/export`, `GET/PUT/DELETE /:workspaceUid/:uid`, `POST /:workspaceUid` |
-| `properties`, `notes`, `tasks` | `GET /:workspaceUid`, `POST /:workspaceUid/search`, `GET/PUT/DELETE /:workspaceUid/:uid`, `POST /:workspaceUid` |
+| `properties`, `notes`, `tasks` | `GET /:workspaceUid`, `POST /:workspaceUid/search`, `GET/PUT/DELETE /:workspaceUid/:uid`, `POST /:workspaceUid`, `GET /:workspaceUid/:uid/file` (`notes` only: the note's attached file) |
 | `timeline` | `GET /:workspaceUid/:subjectType/:subjectUid` |
 | `imports` | `GET /:workspaceUid`, `POST /:workspaceUid?objectType=&fileName=` (raw CSV body), `POST /:workspaceUid/:uid/start`, `GET/DELETE /:workspaceUid/:uid` |
 | `lists`, `suppressions`, `forms` | `GET /:workspaceUid`, `POST /:workspaceUid/search`, `GET/PUT/DELETE /:workspaceUid/:uid`, `POST /:workspaceUid` |
@@ -160,10 +160,13 @@ A deployment administrator has no access to a workspace they aren't a member of.
 | `analytics` | `GET /:workspaceUid/email?days=`, `GET /:workspaceUid/growth?days=`, `GET /:workspaceUid/sales?days=&pipelineUid=` (`days` 1-365, 30 by default; UTC days) |
 | `webhooks` | `GET /:workspaceUid`, `GET/PUT/DELETE /:workspaceUid/:uid`, `POST /:workspaceUid` (admins; answers the `secret` once), `POST /:workspaceUid/:uid/secret` (a new secret), `POST /:workspaceUid/:uid/test` (a `ping`), `GET /:workspaceUid/:uid/deliveries` |
 | `api-keys` | `GET /:workspaceUid`, `GET/PUT/DELETE /:workspaceUid/:uid`, `POST /:workspaceUid` (admins; answers the `key` once) |
-| `integrations` (API key) | `POST /:workspaceUid/contacts`, `POST /:workspaceUid/subscribe`, `POST /:workspaceUid/unsubscribe`, `POST /:workspaceUid/events`, `GET /:workspaceUid/lists` |
+| `integrations` (API key) | `POST /:workspaceUid/contacts`, `POST /:workspaceUid/subscribe`, `POST /:workspaceUid/unsubscribe`, `POST /:workspaceUid/events`, `POST /:workspaceUid/notes`, `GET /:workspaceUid/lists` |
 | `admin` (deployment administrators) | `GET /stats`, `GET /workspaces?limit=&page=`, `PUT /workspaces/:workspaceUid` (`{ sendingDisabled }`) |
 | `public` (anonymous) | `GET/POST /forms/:formUid`, `POST /confirm/:token`, `GET/POST /preferences/:token`, `GET/POST /unsubscribe/:token` |
 | `t` (anonymous) | `GET /o/:token` (open image), `GET /c/:token/:index?u=&s=` (tracked link) |
+
+A note may carry one attached document (`GET /api/mail/crm/notes/:uid/file` downloads it for a member;
+`POST .../integrations/:workspaceUid/notes` writes a note with one from an API key, up to 8 MB).
 
 A search takes `{ filter, q, sort: { field, direction }, limit, page }` and answers `{ items, total }`. A filter is a condition
 `{ field, op, value }` or a group `{ and: [...] }` / `{ or: [...] }`. Fields are a record's own fields, `tags`, or

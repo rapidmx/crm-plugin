@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 ///////////////////////////////////////////////////////////////////////////////
 import { BaseMongoEntity, DocDecorators, ModelDecorators, PersistenceDecorators } from "@rapidrest/service-core";
-import { CrmNote, CrmObjectType } from "../types.js";
+import { CrmNote, CrmObjectType, NoteAttachment } from "../types.js";
 const { Description } = DocDecorators;
 const { DataStore, Protect } = ModelDecorators;
 const { Column, Entity, Index } = PersistenceDecorators;
@@ -53,6 +53,10 @@ export class CrmNoteMongo extends BaseMongoEntity implements CrmNote {
     @Description("Whether the note is pinned to the top.")
     public pinned: boolean = false;
 
+    @Column({ nullable: true })
+    @Description("The one document attached to the note, when there is one.")
+    public attachment?: NoteAttachment;
+
     constructor(other?: Partial<CrmNoteMongo>) {
         super(other);
 
@@ -63,6 +67,8 @@ export class CrmNoteMongo extends BaseMongoEntity implements CrmNote {
             this.body = other.body !== undefined ? other.body : this.body;
             this.authorUserUid = other.authorUserUid !== undefined ? other.authorUserUid : this.authorUserUid;
             this.pinned = other.pinned !== undefined ? other.pinned : this.pinned;
+            this.attachment = "attachment" in other ? other.attachment : this.attachment;
         }
     }
 }
+

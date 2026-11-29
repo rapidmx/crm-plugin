@@ -7,6 +7,7 @@ import type { CrmModelClasses } from "../../models/CrmModelClasses.js";
 import { MONGO_MODELS } from "../../models/mongo/index.js";
 import { BaseIntegrationRoute } from "../BaseIntegrationRoute.js";
 import { ContactRouteMongo } from "./ContactRouteMongo.js";
+import { NoteRouteMongo } from "./NoteRouteMongo.js";
 const { ApiRoute } = RouteDecorators;
 
 /** The API a workspace's own systems call with an API key (`/api/mail/crm/integrations`). */
@@ -14,4 +15,5 @@ const { ApiRoute } = RouteDecorators;
 export class IntegrationRouteMongo extends BaseIntegrationRoute {
     protected classes: CrmModelClasses = MONGO_MODELS;
     protected contactRouteClass: any = ContactRouteMongo;
+    protected noteRouteClass: any = NoteRouteMongo;
 }

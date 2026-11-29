@@ -345,7 +345,7 @@ export function integrationSuite(ctx: CrmTestContext): void {
             }
             const created = (await call(ctx, "post", keysPath(), ctx.users.owner, { name: "App" })).body;
             expect(created.key).toMatch(/^crm_[A-Za-z0-9_-]{43}$/);
-            expect(created).toMatchObject({ name: "App", prefix: created.key.slice(0, 12), scopes: ["contacts", "subscriptions", "events"], createdByUserUid: ctx.users.owner.uid });
+            expect(created).toMatchObject({ name: "App", prefix: created.key.slice(0, 12), scopes: ["contacts", "subscriptions", "events", "notes"], createdByUserUid: ctx.users.owner.uid });
             expect(created.hash).toBeUndefined();
             expect((await row("apiKey", created.uid)).hash).toMatch(/^[0-9a-f]{64}$/);
             const listed = (await call(ctx, "get", keysPath(), ctx.users.owner)).body;
@@ -429,6 +429,70 @@ export function integrationSuite(ctx: CrmTestContext): void {
             expect(events.map((event: any) => event.data)).toEqual([{ total: 42, name: "order.placed" }]);
             await api("post", "/events", bearer, { email: "cat@x.example", name: "order.shipped" });
             expect(await (await ctx.repo("crmEvent")).find({ contactUid: reported.body.contactUid, type: "custom" }, { ignoreACL: true, limit: 10 })).toHaveLength(2);
+        });
+
+        it("lets a notes key add a note on the contact of an email, with an attached file", async () => {
+            const notesKey = (await call(ctx, "post", keysPath(), ctx.users.owner, { name: "Notes only", scopes: ["notes"] })).body;
+            const bearer = `Bearer ${notesKey.key}`;
+            const eventsKey = (await call(ctx, "post", keysPath(), ctx.users.owner, { name: "Events only", scopes: ["events"] })).body;
+
+            // An events-only key can't write notes; a notes key can't report events.
+            expect((await api("post", "/notes", `Bearer ${eventsKey.key}`, { email: "n@x.example", body: "x" })).status).toBe(403);
+            expect((await api("post", "/events", bearer, { email: "n@x.example", name: "event" })).status).toBe(403);
+
+            for (const body of [
+                { body: "hi" },
+                { email: "a@x.example" },
+                { email: "a@x.example", body: "" },
+                { email: "nope", body: "hi" },
+                { email: "a@x.example", body: "x".repeat(20001) },
+                { email: "a@x.example", body: "hi", attachment: {} },
+                { email: "a@x.example", body: "hi", attachment: { fileName: "r", contentType: "not-a-mime", base64: Buffer.from("PDF").toString("base64") } },
+                { email: "a@x.example", body: "hi", attachment: { fileName: "r", contentType: "application/pdf" } },
+            ]) {
+                expect({ body, status: (await api("post", "/notes", bearer, body)).status }).toEqual({ body, status: 400 });
+            }
+
+            // One note with an attached file: the contact is created if the address is new, the note is on their
+            // timeline, and the file sits in the blob store, downloadable by members.
+            const report = Buffer.from("report bytes", "utf-8").toString("base64");
+            const answer = await api("post", "/notes", bearer, {
+                email: "BoatOwner@X.example",
+                body: "Self-inspection report, attached.",
+                attachment: { fileName: "MBW-Self-Inspection-salt-shaker.pdf", contentType: "application/pdf", base64: report },
+            });
+            expect(answer.body).toMatchObject({ contactUid: answer.body.contactUid });
+            expect(answer.body.noteUid).toMatch(/^[0-9a-f-]{36}$/);
+            const note = await row("note", answer.body.noteUid);
+            expect(note).toMatchObject({
+                workspaceUid,
+                subjectType: "contact",
+                subjectUid: answer.body.contactUid,
+                body: "Self-inspection report, attached.",
+                pinned: false,
+            });
+            expect(note.attachment).toMatchObject({ fileName: "MBW-Self-Inspection-salt-shaker.pdf", contentType: "application/pdf", byteSize: 12 });
+            expect(note.attachment.blobKey).toMatch(/^crm-notes\//);
+            expect(note.attachment.blobKey.endsWith(".pdf")).toBe(true);
+            expect((await ctx.blobStore().get(note.attachment.blobKey)).toString("utf-8")).toBe("report bytes");
+            expect(await row("contact", answer.body.contactUid)).toMatchObject({ email: "boatowner@x.example" });
+            const timeline = await (await ctx.repo("timelineEvent")).find({ subjectUid: answer.body.contactUid, kind: "note" }, { ignoreACL: true, limit: 10 });
+            expect(timeline).toHaveLength(1);
+            expect(timeline[0]).toMatchObject({ refUid: answer.body.noteUid });
+
+            // A plain note: no attachment fields at all.
+            const plain = await api("post", "/notes", bearer, { email: "boatowner@x.example", body: "Called the owner back." });
+            expect(plain.body.noteUid).toBeTruthy();
+            expect(Boolean((await row("note", plain.body.noteUid)).attachment)).toBe(false);
+
+            // Members read and delete the note; the attachment blob goes with it.
+            const listed = (await call(ctx, "get", `/notes/${workspaceUid}?subjectUid=${answer.body.contactUid}`, ctx.users.viewer)).body;
+            expect(listed).toHaveLength(2);
+            expect((await call(ctx, "get", `/notes/${workspaceUid}/${plain.body.noteUid}/file`, ctx.users.viewer)).status).toBe(404);
+            expect((await call(ctx, "get", `/notes/${workspaceUid}/${answer.body.noteUid}/file`, ctx.users.viewer)).status).toBe(200);
+            await call(ctx, "delete", `/notes/${workspaceUid}/${plain.body.noteUid}`, ctx.users.owner);
+            expect((await call(ctx, "delete", `/notes/${workspaceUid}/${answer.body.noteUid}`, ctx.users.owner)).status).toBe(204);
+            expect(await ctx.blobStore().exists(note.attachment.blobKey)).toBe(false);
         });
 
         it("reports email, growth and sales by day", async () => {
